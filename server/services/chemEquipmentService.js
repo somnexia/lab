@@ -1,6 +1,6 @@
+const { Op, Sequelize } = require('sequelize');
 const { ChemEquipment, Inventory, StorageUnit } = require('../models');
-
-const { Sequelize } = require("sequelize");
+const { listChemStorageIdsForUser } = require('../utils/labScope');
 
 // Создание нового оборудования
 const createChemEquipment = async (data) => {
@@ -116,38 +116,66 @@ const getChemEquipmentByCategoryAndGroup = async (category, group) => {
     throw error;
   }
 };
-const getLocationsForEquipment = async (equipmentId) => {
+/**
+ * WHERE по storage_id для лотов/блоков своей lab.
+ * null → без фильтра (system_admin).
+ */
+function storageIdTenantWhere(storageIds) {
+  if (storageIds === null) return undefined;
+  return {
+    storage_id: { [Op.in]: storageIds.length ? storageIds.map(Number) : [-1] },
+  };
+}
+
+/**
+ * Карточка оборудования + только лоты и storage units своей lab.
+ * Справочник ChemEquipment глобальный; tenant режется на Inventory/StorageUnit.
+ * user — req.user; чужие склады в ответ не попадают.
+ */
+const getLocationsForEquipment = async (equipmentId, user) => {
   try {
-      const equipment = await ChemEquipment.findByPk(equipmentId, {
+    const storageIds = await listChemStorageIdsForUser(user);
+    const tenantWhere = storageIdTenantWhere(storageIds);
+
+    const inventoryInclude = {
+      model: Inventory,
+      as: 'inventories',
+      required: false,
+      include: [
+        {
+          model: StorageUnit,
+          as: 'storageUnits',
+          required: false,
           include: [
-              {
-                  model: Inventory,
-                  as: 'inventories',
-                  include: [
-                      {
-                          model: StorageUnit,
-                          as: 'storageUnits',
-                          include: [
-                              {
-                                  model: StorageUnit,
-                                  as: 'parent', // Загружаем родительские единицы
-                                  hierarchy: true, // Если используется иерархическая структура
-                              },
-                          ],
-                      },
-                  ],
-              },
+            {
+              model: StorageUnit,
+              as: 'parent',
+              hierarchy: true,
+            },
           ],
-      });
+        },
+      ],
+    };
+    if (tenantWhere) {
+      inventoryInclude.where = tenantWhere;
+      inventoryInclude.include[0].where = tenantWhere;
+    }
 
-      if (!equipment) {
-          throw new Error(`Оборудование с ID ${equipmentId} не найдено.`);
-      }
+    const equipment = await ChemEquipment.findByPk(equipmentId, {
+      include: [inventoryInclude],
+    });
 
-      return equipment;
+    if (!equipment) {
+      const err = new Error(`Оборудование с ID ${equipmentId} не найдено.`);
+      err.code = 'NOT_FOUND';
+      err.status = 404;
+      throw err;
+    }
+
+    return equipment;
   } catch (error) {
-      console.error('Ошибка при получении расположения оборудования:', error);
-      throw error;
+    console.error('Ошибка при получении расположения оборудования:', error);
+    throw error;
   }
 };
 

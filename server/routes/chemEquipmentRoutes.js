@@ -8,9 +8,9 @@ const {
 } = require('../config/roles');
 
 /**
- * Фаза 6a: authorize на equipment.
- * Справочник оборудования глобальный (без laboratory_id) — режем только по роли.
- * Mutating = system_admin | lab_admin; чтение = все аутентифицированные.
+ * Справочник оборудования глобальный (без laboratory_id) — CRUD по роли.
+ * GET /:id/locations — карточка глобальная, лоты/блоки только своей lab
+ * (Inventory.storage_id / StorageUnit.storage_id → chemstorage).
  */
 router.post('/', authorize(CAN_MANAGE_EQUIPMENT), chemEquipmentController.createChemEquipment);
 

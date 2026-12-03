@@ -117,13 +117,22 @@ const getLocationsForEquipment = async (req, res) => {
 
   try {
     if (!id) {
-      return res.status(400).json({ message: "ID оборудования обязателен" });
+      return res.status(400).json({ message: 'ID оборудования обязателен' });
     }
 
-    const equipmentWithLocation = await chemEquipmentService.getLocationsForEquipment(id);
+    const equipmentWithLocation = await chemEquipmentService.getLocationsForEquipment(
+      id,
+      req.user
+    );
 
     return res.status(200).json(equipmentWithLocation);
   } catch (error) {
+    if (error.code === 'NOT_FOUND' || /не найден/i.test(error.message || '')) {
+      return res.status(404).json({ message: error.message, code: 'NOT_FOUND' });
+    }
+    if (error.code === 'FORBIDDEN' || error.code === 'LAB_REQUIRED') {
+      return res.status(403).json({ message: error.message, code: error.code });
+    }
     console.error('Ошибка при получении расположения оборудования:', error);
     return res.status(500).json({ message: error.message });
   }
