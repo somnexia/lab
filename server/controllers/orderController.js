@@ -14,8 +14,14 @@ function sendError(res, error, fallbackStatus = 500) {
       code: 'NOT_FOUND',
     });
   }
+  if (error.code === 'VALIDATION' || error.status === 400) {
+    return res.status(400).json({
+      error: error.message,
+      code: 'VALIDATION',
+    });
+  }
   console.error(error);
-  return res.status(fallbackStatus).json({ error: error.message });
+  return res.status(error.status || fallbackStatus).json({ error: error.message });
 }
 
 const createOrder = async (req, res) => {
@@ -29,7 +35,7 @@ const createOrder = async (req, res) => {
 
 const getAllOrders = async (req, res) => {
   try {
-    const orders = await orderService.getAllOrders();
+    const orders = await orderService.getAllOrders(req.user);
     return res.json(orders);
   } catch (error) {
     return sendError(res, error);
@@ -56,7 +62,7 @@ const updateOrder = async (req, res) => {
 
 const deleteOrder = async (req, res) => {
   try {
-    const result = await orderService.deleteOrder(req.params.id);
+    const result = await orderService.deleteOrder(req.params.id, req.user);
     return res.json(result);
   } catch (error) {
     return sendError(res, error);
@@ -65,7 +71,7 @@ const deleteOrder = async (req, res) => {
 
 const getActiveOrderCount = async (req, res) => {
   try {
-    const count = await orderService.getActiveOrderCount();
+    const count = await orderService.getActiveOrderCount(req.user);
     return res.json({ count });
   } catch (error) {
     return sendError(res, error);

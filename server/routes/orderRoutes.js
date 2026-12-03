@@ -9,9 +9,10 @@ const {
 
 /**
  * Заказы:
- *   POST / GET|PUT /:id — CAN_USE_CART + orderScope (свой employee_id;
- *     admin UI может GET/PUT любой id)
- *   GET / , GET /active/count , DELETE /:id — только CAN_ACCESS_ADMIN_UI
+ *   POST — свой employee_id + research_id в lab/команде
+ *   GET|PUT /:id — свой / lab_admin своей lab / system_admin
+ *   GET / , GET /active/count , DELETE /:id — CAN_ACCESS_ADMIN_UI
+ *     + тот же lab-scope в сервисе
  */
 router.post('/', authorize(CAN_USE_CART), orderController.createOrder);
 router.get('/', authorize(CAN_ACCESS_ADMIN_UI), orderController.getAllOrders);

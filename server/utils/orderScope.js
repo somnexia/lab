@@ -2,12 +2,15 @@
  * Владелец заказа = Employee, привязанный к req.user (user.employee_id).
  * В таблице orders нет user_id — есть employee_id.
  *
- * Admin (CAN_ACCESS_ADMIN_UI) может читать/менять любой заказ по id
- * (список всех — отдельный GET / с тем же правом).
+ * system_admin — все заказы.
+ * lab_admin — только заказы сотрудников своей lab (Employee.lab_id).
+ * Остальные — только свой employee_id.
  */
 'use strict';
 
-const { hasRole, CAN_ACCESS_ADMIN_UI } = require('../config/roles');
+const { Op } = require('sequelize');
+const { hasRole, CAN_ACCESS_ADMIN_UI, isSystemAdmin } = require('../config/roles');
+const { resolveActorLabId, skipLabScope } = require('./labScope');
 
 function forbidden(message = 'Недостаточно прав для доступа к чужому заказу', code = 'FORBIDDEN') {
   const err = new Error(message);
@@ -25,6 +28,67 @@ function actorEmployeeId(user) {
 
 function isOrderAdmin(user) {
   return hasRole(user, CAN_ACCESS_ADMIN_UI);
+}
+
+/**
+ * employee_id сотрудников лаборатории (для фильтра заказов).
+ * [] если lab не задана или сотрудников нет.
+ */
+async function listEmployeeIdsForLab(labId) {
+  if (labId == null) return [];
+  const { Employee } = require('../models');
+  const rows = await Employee.findAll({
+    where: { lab_id: Number(labId) },
+    attributes: ['id'],
+    raw: true,
+  });
+  return rows.map((r) => Number(r.id)).filter(Boolean);
+}
+
+/**
+ * WHERE для списка/count заказов.
+ * system_admin — без фильтра; lab_admin — employee_id IN (своя lab);
+ * иначе — только свой employee_id (на случай вызова не с admin-роута).
+ */
+async function scopeOrdersWhere(user, where = {}) {
+  const next = { ...where };
+
+  if (skipLabScope(user) || isSystemAdmin(user)) {
+    return next;
+  }
+
+  if (isOrderAdmin(user)) {
+    const labId = resolveActorLabId(user);
+    if (labId == null) {
+      next.id = -1;
+      return next;
+    }
+    const employeeIds = await listEmployeeIdsForLab(labId);
+    next.employee_id = { [Op.in]: employeeIds.length ? employeeIds : [-1] };
+    return next;
+  }
+
+  const actorEmp = actorEmployeeId(user);
+  next.employee_id = actorEmp != null ? actorEmp : -1;
+  return next;
+}
+
+/**
+ * Заказ принадлежит lab актора? (через Employee.lab_id владельца заказа)
+ */
+async function orderBelongsToActorLab(user, order) {
+  if (!order) return false;
+  if (skipLabScope(user) || isSystemAdmin(user)) return true;
+
+  const labId = resolveActorLabId(user);
+  if (labId == null) return false;
+
+  const { Employee } = require('../models');
+  const employee = await Employee.findByPk(Number(order.employee_id), {
+    attributes: ['id', 'lab_id'],
+  });
+  if (!employee || employee.lab_id == null) return false;
+  return Number(employee.lab_id) === Number(labId);
 }
 
 /**
@@ -57,19 +121,65 @@ function resolveOwnOrderEmployeeId(user, requestedEmployeeId) {
   return actorEmp;
 }
 
-function prepareOrderCreatePayload(user, data = {}) {
+/**
+ * Research должен существовать и быть в scope актора
+ * (owning lab или член команды). Иначе заказ на чужой проект.
+ */
+async function assertOrderResearchAccess(user, researchId) {
+  if (researchId == null || researchId === '') {
+    throw forbidden('research_id обязателен', 'VALIDATION');
+  }
+  const rid = Number(researchId);
+  if (!Number.isInteger(rid) || rid <= 0) {
+    throw forbidden('research_id должен быть положительным целым', 'VALIDATION');
+  }
+
+  const { Research } = require('../models');
+  const research = await Research.findByPk(rid, {
+    attributes: ['id', 'laboratory_id'],
+  });
+  if (!research) {
+    const err = new Error(`Исследование с id ${rid} не найдено`);
+    err.code = 'NOT_FOUND';
+    err.status = 404;
+    throw err;
+  }
+
+  if (skipLabScope(user) || isSystemAdmin(user)) {
+    return rid;
+  }
+
+  const { researchBelongsToActorScope } = require('./researchScope');
+  const ok = await researchBelongsToActorScope(user, rid);
+  if (!ok) {
+    throw forbidden(
+      'Нельзя оформить заказ на исследование вне вашей лаборатории или команды'
+    );
+  }
+  return rid;
+}
+
+/**
+ * Payload создания: свой employee_id + research_id в scope.
+ */
+async function prepareOrderCreatePayload(user, data = {}) {
   const employee_id = resolveOwnOrderEmployeeId(user, data.employee_id);
+  const research_id = await assertOrderResearchAccess(
+    user,
+    data.research_id ?? data.researchId
+  );
   return {
     ...data,
     employee_id,
+    research_id,
   };
 }
 
 /**
- * Просмотр/правка заказа по id.
- * Свой (employee_id) или admin UI.
+ * Просмотр/правка/удаление заказа по id.
+ * Свой employee_id; lab_admin — только заказы своей lab; system_admin — любой.
  */
-function assertCanAccessOrder(user, order) {
+async function assertCanAccessOrder(user, order) {
   if (!user) {
     throw forbidden('Требуется авторизация', 'AUTH_REQUIRED');
   }
@@ -79,9 +189,19 @@ function assertCanAccessOrder(user, order) {
     err.status = 404;
     throw err;
   }
-  if (isOrderAdmin(user)) {
+
+  if (skipLabScope(user) || isSystemAdmin(user)) {
     return;
   }
+
+  if (isOrderAdmin(user)) {
+    const ok = await orderBelongsToActorLab(user, order);
+    if (!ok) {
+      throw forbidden('Заказ относится к чужой лаборатории');
+    }
+    return;
+  }
+
   const actorEmp = actorEmployeeId(user);
   if (actorEmp == null || Number(order.employee_id) !== actorEmp) {
     throw forbidden();
@@ -99,7 +219,11 @@ function sanitizeOrderUpdatePayload(data = {}) {
 module.exports = {
   actorEmployeeId,
   isOrderAdmin,
+  listEmployeeIdsForLab,
+  scopeOrdersWhere,
+  orderBelongsToActorLab,
   resolveOwnOrderEmployeeId,
+  assertOrderResearchAccess,
   prepareOrderCreatePayload,
   assertCanAccessOrder,
   sanitizeOrderUpdatePayload,
